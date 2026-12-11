@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -76,22 +77,47 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		middleware.WriteAPIError(r, security.ErrInvalidImageBase64)
 		return nil, nil
 	}
-	cloudGeneration, costErr := tryon.IsCloudGeneration(ctx, req.Model, clientConfig)
-	if costErr != nil {
-		// 模型未配置：走 GoFrame 默认信封（code 51 + 稳定文案），
-		// 但先把错误码记下来，供请求日志中间件读取。
-		r.SetCtxVar(middleware.CtxErrorCode, "MODEL_NOT_CONFIGURED")
-		return nil, costErr
+	// 阶段 3（A8）：用户补充说明校验（超长直接拒绝，不扣额度）。
+	if utf8.RuneCountInString(req.Note) > tryon.MaxUserNoteRunes {
+		middleware.WriteAPIError(r, security.ErrNoteTooLong)
+		return nil, nil
+	}
+	if utf8.RuneCountInString(req.Prompt) > tryon.MaxUserPromptRunes {
+		middleware.WriteAPIError(r, security.ErrPromptTooLong)
+		return nil, nil
 	}
 
-	// 2. 云端调用必须逐次确认，并受独立的全局/调用方预算保护。
+	// principal 在 IsCloudGeneration 之前取：模型未配置的失败也要记一条
+	// 带模型信息的历史记录（阶段 3 A4）。
 	principalID := r.GetCtxVar(middleware.CtxPrincipalID).String()
 	if principalID == "" {
 		principalID = "anonymous"
 	}
+	cloudGeneration, costErr := tryon.IsCloudGeneration(ctx, req.Model, clientConfig)
+	if costErr != nil {
+		// 模型未配置：走 GoFrame 默认信封（code 51 + 稳定文案），
+		// 但先把错误码记下来，供请求日志中间件读取；同时记一条失败历史
+		//（模型信息由 recordGeneration 从请求里补，阶段 3 A4）。
+		r.SetCtxVar(middleware.CtxErrorCode, "MODEL_NOT_CONFIGURED")
+		recordGeneration(r, req, principalID, "", "", "", "", time.Now(), "failed", "MODEL_NOT_CONFIGURED")
+		return nil, costErr
+	}
+
+	// 2. 云端调用必须逐次确认，并受独立的全局/调用方预算保护。
 	if cloudGeneration {
 		if secService.Config.CostGuard.RequireAcknowledgement && !req.CostAcknowledged {
 			middleware.WriteAPIError(r, security.ErrCostAcknowledgementRequired)
+			return nil, nil
+		}
+		// 阶段 3（A17）：当日首次云端生成须先确认一次费用。确认在扣预算
+		// 之前检查；前端收到 40202 后弹首次确认框，用户确认后调
+		// POST /api/v1/cost-ack 再重发 /tryon。
+		if !hasCostAckToday(secService.Store, principalID) {
+			daily, global := remainingCloud(principalID)
+			middleware.WriteAPIErrorWithExtra(r, security.ErrCostFirstAckRequired, map[string]any{
+				"remaining_daily":  daily,
+				"remaining_global": global,
+			})
 			return nil, nil
 		}
 		if !secService.CloudBudgetTracker.CheckAndDeduct(principalID) {
@@ -135,6 +161,7 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		req.Lang,
 		poseID,
 		clientConfig,
+		effectiveUserNote(req),
 	)
 	if err != nil {
 		if genCtx.Err() == context.Canceled {
@@ -162,7 +189,20 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		} else {
 			g.Log().Warningf(ctx, "换装生成失败 request_id=%s: %s", middleware.GetRequestID(r), security.ScrubSecrets(err.Error()))
 		}
+		// 阶段 3（A16）：上游模型故障（超时/502 类）时立即重测一次各模型
+		// 连通性；当前模型不通、其他云端模型通时在失败响应里附可切换建议。
+		// 只给建议，不自动换模型重跑。
+		var suggestions []v1.SuggestedModel
+		if tryon.IsProviderError(err) {
+			suggestions = providerErrorSuggestions(ctx, r, req.Model)
+		}
 		recordGeneration(r, req, principalID, "", "", "", "", genStart, "failed", "50001")
+		if len(suggestions) > 0 {
+			middleware.WriteAPIErrorWithExtra(r, security.ErrProviderError, map[string]any{
+				"suggested_models": suggestions,
+			})
+			return nil, nil
+		}
 		middleware.WriteAPIError(r, security.ErrProviderError)
 		return nil, nil
 	}
@@ -174,12 +214,16 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		return nil, nil
 	}
 	recordGeneration(r, req, principalID, model, prompt, imageB64, imageMIME, genStart, "success", "")
+	// 阶段 3（A17）：成功响应带当日剩余云端预算（本次扣减后）。
+	remainingDaily, remainingGlobal := remainingCloud(principalID)
 	return &v1.TryonRes{
-		Image:  imageB64,
-		MIME:   imageMIME,
-		Model:  model,
-		Prompt: prompt,
-		TaskID: taskID,
+		Image:           imageB64,
+		MIME:            imageMIME,
+		Model:           model,
+		Prompt:          prompt,
+		TaskID:          taskID,
+		RemainingDaily:  remainingDaily,
+		RemainingGlobal: remainingGlobal,
 	}, nil
 }
 
@@ -197,6 +241,100 @@ func (c *ControllerV1) CancelTryon(ctx context.Context, req *v1.TryonCancelReq) 
 		return nil, nil
 	}
 	return &v1.TryonCancelRes{Cancelled: true, TaskID: req.TaskID}, nil
+}
+
+// CostAck 确认当日首次云端生成费用（阶段 3 A17）。
+// 同一 principal 每自然日首次云端生成前调一次；记下后当天不再要求。
+// 本地模型生成不要求此确认。确认本身不扣任何额度。
+func (c *ControllerV1) CostAck(ctx context.Context, req *v1.CostAckReq) (res *v1.CostAckRes, err error) {
+	r := ghttp.RequestFromCtx(ctx)
+	principalID := r.GetCtxVar(middleware.CtxPrincipalID).String()
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	svc := security.GetService()
+	var st *store.Store
+	if svc != nil {
+		st = svc.Store
+	}
+	if err := recordCostAckToday(st, principalID); err != nil {
+		middleware.WriteAPIError(r, security.ErrProviderError)
+		return nil, nil
+	}
+	daily, global := remainingCloud(principalID)
+	return &v1.CostAckRes{
+		Acknowledged:    true,
+		Date:            todayUTC(),
+		RemainingDaily:  daily,
+		RemainingGlobal: global,
+	}, nil
+}
+
+// remainingCloud 返回指定 principal 当日剩余的云端预算（单方剩余，全局剩余）。
+// tracker 缺失时返回 0, 0（测试 fallback）。
+func remainingCloud(principalID string) (daily, global int) {
+	svc := security.GetService()
+	if svc == nil || svc.CloudBudgetTracker == nil {
+		return 0, 0
+	}
+	return svc.CloudBudgetTracker.Remaining(principalID)
+}
+
+// effectiveUserNote 取本次请求的用户补充说明（阶段 3 A8）：
+// 前端拼好的 prompt（开关选项+自由文本）优先；只有 prompt 为空时才用
+// note 原文（老客户端可能只发 note）。已清洗（控制字符换空格）。
+func effectiveUserNote(req *v1.TryonReq) string {
+	note := tryon.SanitizeUserNote(req.Prompt)
+	if note == "" {
+		note = tryon.SanitizeUserNote(req.Note)
+	}
+	return note
+}
+
+// imageProviderChecks 查各图片模型的配置与连通性；已登录会话的个人模型配置
+// 覆盖对应别名的检查结果（与 ProviderHealth 同逻辑，供失败联动复用）。
+func imageProviderChecks(ctx context.Context, r *ghttp.Request) []tryon.ProviderHealthCheck {
+	checks := tryon.CheckImageProviders(ctx)
+	if r.GetCtxVar(middleware.CtxSessionAuth).Bool() {
+		if authSvc := auth.GetService(); authSvc != nil {
+			if sc, useCustom, svcErr := authSvc.ServerModelConfig(); svcErr == nil && useCustom && sc != nil {
+				checks = tryon.CheckImageProvidersWithPersonal(ctx, sc)
+			}
+		}
+	}
+	return checks
+}
+
+// providerErrorSuggestions 在模型调用报上游故障时重测各模型连通性
+//（阶段 3 A16）：当前模型不通、其他云端模型通时，返回可切换建议
+//（别名+展示名）。当前模型仍通、或无其他云端模型通时返回 nil。
+// 重测总耗时以 12 秒为上限（探针单项 10 秒，顺序跑；超时即停，
+// 不让失败响应多等超过 12 秒）。
+func providerErrorSuggestions(ctx context.Context, r *ghttp.Request, currentAlias string) []v1.SuggestedModel {
+	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	checks := imageProviderChecks(hctx, r)
+	current := strings.TrimSpace(currentAlias)
+	if current == "" {
+		current = "gemini"
+	}
+	for _, c := range checks {
+		if c.Alias == current && c.Reachable {
+			return nil
+		}
+	}
+	var out []v1.SuggestedModel
+	for _, c := range checks {
+		if !c.Configured || !c.Reachable || c.Local || c.Alias == current {
+			continue
+		}
+		name := c.Model
+		if name == "" {
+			name = c.Alias
+		}
+		out = append(out, v1.SuggestedModel{Alias: c.Alias, DisplayName: name})
+	}
+	return out
 }
 
 // refundGeneration 把一次取消的生成已扣的额度回补：每日额度必扣所以必补；
@@ -233,14 +371,8 @@ func (c *ControllerV1) ComfyUIHealth(ctx context.Context, req *v1.ComfyUIHealthR
 func (c *ControllerV1) ProviderHealth(ctx context.Context, req *v1.ProviderHealthReq) (res *v1.ProviderHealthRes, err error) {
 	// 已登录会话：个人模型配置覆盖对应别名的检查结果，否则“测试连接”
 	// 会把用户已配好的模型也报成不可用，前端还会把它置灰。
-	checks := tryon.CheckImageProviders(ctx)
-	if r := ghttp.RequestFromCtx(ctx); r.GetCtxVar(middleware.CtxSessionAuth).Bool() {
-		if authSvc := auth.GetService(); authSvc != nil {
-			if sc, useCustom, svcErr := authSvc.ServerModelConfig(); svcErr == nil && useCustom && sc != nil {
-				checks = tryon.CheckImageProvidersWithPersonal(ctx, sc)
-			}
-		}
-	}
+	r := ghttp.RequestFromCtx(ctx)
+	checks := imageProviderChecks(ctx, r)
 	items := make([]v1.ProviderHealthItem, 0, len(checks))
 	for _, check := range checks {
 		items = append(items, v1.ProviderHealthItem{
@@ -262,10 +394,18 @@ func (c *ControllerV1) ProviderHealth(ctx context.Context, req *v1.ProviderHealt
 // recordGeneration 把一次换装尝试记进服务端历史（阶段 2）。
 // 来源字段来自请求体（仅展示用，不参与生成）；缺失时按 upload 处理。
 // 历史写入失败不影响本次换装响应（RecordGeneration 内部只记日志）。
+//
+// 阶段 3（A4）：失败/取消记录也补全模型信息——model 为空时取请求里的模型
+// 别名（缺失时默认 gemini），provider 由服务端解析（client_config 的协议
+// → 服务端配置 → 会话个人配置），prompt 为空时记模板版本 + 补充说明哈希
+//（见 tryon.FailurePromptRef）；成功记录保持原有字段不变。
+// 尺寸 size 与人像来源 person_source 本就来自请求，失败时同样写入。
+// 注意：本函数仍在失败发生后同步写记录（与阶段 2 相同）；未改成“调用前先建
+// 记录”——失败发生在同一次 handler 内，写记录时信息齐全；进程中途崩溃
+// 导致无记录的情况与改前一致，不因此引入常驻 processing 中间态。
 func recordGeneration(r *ghttp.Request, req *v1.TryonReq, principalID, model, prompt, imageB64, mime string, start time.Time, status, errorCode string) {
-	// 失败时 DoTryon 未返回解析后的模型别名（model 为空），日志行改用请求里的
-	// 模型别名，免得失败记录丢了 model 字段；历史记录本身仍按阶段 2 的口径
-	// 存 model（失败时为空），此处只影响日志行，不改历史语义。
+	// 失败时 DoTryon 未返回解析后的模型别名（model 为空），日志行与历史记录
+	// 都改用请求里的模型别名（阶段 3 A4），免得失败记录丢了 model 字段。
 	logModel := model
 	if logModel == "" {
 		logModel = req.Model
@@ -286,16 +426,39 @@ func recordGeneration(r *ghttp.Request, req *v1.TryonReq, principalID, model, pr
 	if personSource == "" {
 		personSource = "upload"
 	}
-	provider := model
+	// 阶段 3（A4）：model/provider 失败时也补全。
+	recModel := model
+	if recModel == "" {
+		recModel = strings.TrimSpace(req.Model)
+		if recModel == "" {
+			recModel = "gemini"
+		}
+	}
+	provider := ""
 	if req.ClientConfig != nil && req.ClientConfig.Provider != "" {
-		provider = req.ClientConfig.Provider
+		provider = strings.ToLower(strings.TrimSpace(req.ClientConfig.Provider))
+	}
+	if provider == "" {
+		provider = tryon.ProviderForAlias(r.Context(), recModel)
+	}
+	if provider == "" && r.GetCtxVar(middleware.CtxSessionAuth).Bool() {
+		// 会话个人配置启用时，服务端预设查不到对应协议，用个人配置的协议。
+		if authSvc := auth.GetService(); authSvc != nil {
+			if sc, useCustom, svcErr := authSvc.ServerModelConfig(); svcErr == nil && useCustom && sc != nil {
+				provider = strings.ToLower(strings.TrimSpace(sc.Provider))
+			}
+		}
+	}
+	recPrompt := prompt
+	if recPrompt == "" {
+		recPrompt = tryon.FailurePromptRef(effectiveUserNote(req))
 	}
 	rec := &store.Generation{
 		ID:            store.NewGenerationID(),
 		RequestID:     middleware.GetRequestID(r),
 		CreatedAt:     time.Now().UnixMilli(),
 		Principal:     principalID,
-		Model:         model,
+		Model:         recModel,
 		Provider:      provider,
 		GarmentID:     strings.TrimSpace(req.GarmentID),
 		GarmentSource: garmentSource,
@@ -304,7 +467,7 @@ func recordGeneration(r *ghttp.Request, req *v1.TryonReq, principalID, model, pr
 		Status:        status,
 		ErrorCode:     errorCode,
 		DurationMs:    time.Since(start).Milliseconds(),
-		Prompt:        prompt,
+		Prompt:        recPrompt,
 	}
 	if len(rec.GarmentID) > 128 {
 		rec.GarmentID = rec.GarmentID[:128]

@@ -34,3 +34,21 @@ func TestIsCloudGenerationRecognizesConfiguredComfyUI(t *testing.T) {
 		t.Fatal("configured ComfyUI generation must not consume cloud budget")
 	}
 }
+
+// TestProviderForAlias（阶段 3 A4）：服务端配置里的模型别名映到协议名；
+// 未配置返回 ""。本用例依赖 manifest/config/config.yaml（由模板复制，
+// 与 TestIsCloudGenerationRecognizesConfiguredComfyUI 相同前置条件）。
+func TestProviderForAlias(t *testing.T) {
+	cases := map[string]string{
+		"gemini":      "gemini",
+		"doubao":      "doubao",
+		"gpt-image":   "openai",
+		"comfyui":     "comfyui",
+		"not-a-model": "",
+	}
+	for alias, want := range cases {
+		if got := ProviderForAlias(context.Background(), alias); got != want {
+			t.Fatalf("alias %q: got %q want %q", alias, got, want)
+		}
+	}
+}

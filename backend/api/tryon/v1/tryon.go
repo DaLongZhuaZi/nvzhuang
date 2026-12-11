@@ -15,6 +15,12 @@ type TryonReq struct {
 	Size string `json:"size" d:"1024x1536" dc:"输出尺寸"`
 	// 是否保留人物面部（保持同一个人）
 	KeepFace bool `json:"keep_face" d:"true" dc:"是否保持人物面部一致"`
+	// 阶段 2（A8）：补充说明拼进 prompt/note（后端暂未实现 prompt 字段，见 buildTryonNotePrompt 注释）。
+	// 阶段 3（A8 后端）：以下两字段已实现——prompt 是前端把开关选项与自由文本
+	// 拼成的补充说明（追加到服务端模板提示词后作纯文本拼接），note 是用户自由文本原文。
+	// prompt 追加进生成提示词；note 只用于历史记录（原文或哈希，见 A4）。
+	Prompt string `json:"prompt,omitempty" dc:"补充说明：开关选项+自由文本拼成，追加到模板提示词后"`
+	Note   string `json:"note,omitempty" dc:"用户补充说明原文（≤200 字）"`
 	// 语言：zh / en
 	Lang string `json:"lang" d:"zh" dc:"提示词语言"`
 	// 未指定时保留普通换装流程；指定时仅接受固定的写真姿势 ID。
@@ -52,6 +58,11 @@ type TryonRes struct {
 	Prompt string `json:"prompt,omitempty" dc:"实际使用的提示词"`
 	// 本次生成的任务 ID（即 request_id）：前端取消时用它调 POST /tryon/cancel。
 	TaskID string `json:"task_id,omitempty" dc:"本次生成任务 ID，用于取消"`
+	// 云端预算剩余（阶段 3 A17）：当日该 principal 剩余云端生成次数（上限 20），
+	// RemainingGlobal 是全局剩余（上限 100）。本地模型生成不扣云端预算，
+	// 此时两字段只反映当前云端预算状态。
+	RemainingDaily  int `json:"remaining_daily,omitempty" dc:"当日该 principal 剩余云端生成次数"`
+	RemainingGlobal int `json:"remaining_global,omitempty" dc:"当日全局剩余云端生成次数"`
 }
 
 type TryonCancelReq struct {
@@ -64,6 +75,31 @@ type TryonCancelRes struct {
 	// 是否已取消（任务不存在或已完成时接口直接返回 404，不会走到这里）
 	Cancelled bool   `json:"cancelled" dc:"是否已取消"`
 	TaskID    string `json:"task_id" dc:"被取消的任务 ID"`
+}
+
+// CostAckReq 确认当日首次云端生成费用（阶段 3 A17）。
+// 同一 principal 每自然日首次云端生成前须调一次；确认后当天不再要求。
+type CostAckReq struct {
+	g.Meta `path:"/api/v1/cost-ack" method:"post" tags:"换装" summary:"确认今日首次云端生成费用"`
+}
+
+type CostAckRes struct {
+	// 是否已确认（本次调用后当天首次确认已记下）
+	Acknowledged bool `json:"acknowledged" dc:"当日首次费用确认是否已记录"`
+	// 确认对应的日期（UTC，yyyy-mm-dd，与额度计数同一天界）
+	Date string `json:"date" dc:"确认日期（UTC）"`
+	// 确认后剩余的云端预算（与 TryonRes 同口径）
+	RemainingDaily  int `json:"remaining_daily" dc:"当日该 principal 剩余云端生成次数"`
+	RemainingGlobal int `json:"remaining_global" dc:"当日全局剩余云端生成次数"`
+}
+
+// SuggestedModel 是生成失败时后端给出的可切换模型建议（阶段 3 A16）：
+// 仅当当前模型不通、而其他云端模型通时返回；服务端不自动换模型重跑。
+type SuggestedModel struct {
+	// 模型别名（前端重发 /tryon 时填 model 字段）
+	Alias string `json:"alias" dc:"模型别名，如 doubao"`
+	// 展示名（供应商侧真实模型名，缺失时与别名相同）
+	DisplayName string `json:"display_name" dc:"展示名（供应商侧真实模型名）"`
 }
 
 type ComfyUIHealthReq struct {

@@ -37,6 +37,9 @@ var (
 	ErrConcurrencyLimited          = NewAPIError(429, 42903, "CONCURRENCY_LIMITED", "当前生成任务较多，请稍后重试")
 	ErrCloudBudgetExceeded         = NewAPIError(429, 42904, "CLOUD_BUDGET_EXCEEDED", "今日云端生成预算已用完，请改用本地模型或明日重试")
 	ErrCostAcknowledgementRequired = NewAPIError(402, 40201, "COST_ACKNOWLEDGEMENT_REQUIRED", "云端生成可能消耗模型额度，请确认本次调用后重试")
+	// 40202 是阶段 3（A17）新增：当日首次云端生成须先确认一次费用。
+	// 前端收到后弹首次确认框（展示剩余次数），用户确认后调 POST /api/v1/cost-ack 再重发 /tryon。
+	ErrCostFirstAckRequired = NewAPIError(402, 40202, "COST_FIRST_ACK_REQUIRED", "今日首次云端生成，请确认费用后重试")
 
 	ErrRequestTooLarge         = NewAPIError(413, 41301, "REQUEST_TOO_LARGE", "上传内容过大，请压缩图片后重试")
 	ErrInvalidImageBase64      = NewAPIError(422, 42201, "INVALID_IMAGE_BASE64", "图片数据损坏，请重新选择图片")
@@ -44,6 +47,9 @@ var (
 	ErrImageFileTooLarge       = NewAPIError(422, 42203, "IMAGE_FILE_TOO_LARGE", "图片文件过大，请压缩后重试")
 	ErrImageDimensionsInvalid  = NewAPIError(422, 42204, "IMAGE_DIMENSIONS_INVALID", "图片尺寸不符合要求")
 	ErrImagePixelLimitExceeded = NewAPIError(422, 42205, "IMAGE_PIXEL_LIMIT_EXCEEDED", "图片像素过高，请缩小后重试")
+	// 42207/42208 是阶段 3（A8）新增：用户补充说明超长。
+	ErrNoteTooLong   = NewAPIError(422, 42207, "INVALID_NOTE", "补充说明不能超过 200 字")
+	ErrPromptTooLong = NewAPIError(422, 42208, "INVALID_PROMPT", "补充说明过长")
 	// 49901 是本地分叉新增：生成被取消（前端 POST /tryon/cancel 或浏览器中断）。
 	ErrGenerationCancelled = NewAPIError(499, 49901, "GENERATION_CANCELLED", "生成已取消")
 	// 40401 是本地分叉新增：取消的任务不存在或已完成。

@@ -16,10 +16,10 @@ import (
 // retryDelay 是服务端重试前的等待时长。
 const retryDelay = 1500 * time.Millisecond
 
-// isRetryableGenerateError 判断一次生成失败是否值得重试 1 次：
-// 上游返回 502/503/504，或传输层超时（含 http.Client 超时触发的
-// context.DeadlineExceeded）。取消（context.Canceled）与 4xx 等错误不重试。
-func isRetryableGenerateError(err error) bool {
+// IsProviderError 判断一次生成失败是否属于上游模型故障（超时/502 类）：
+// 上游返回 502/503/504，或传输层超时。控制器据此决定是否联动健康检查
+// 并给出换模型建议（阶段 3 A16）；与 isRetryableGenerateError 同集合。
+func IsProviderError(err error) bool {
 	if err == nil {
 		return false
 	}
@@ -35,6 +35,13 @@ func isRetryableGenerateError(err error) bool {
 		return true
 	}
 	return false
+}
+
+// isRetryableGenerateError 判断一次生成失败是否值得重试 1 次：
+// 上游返回 502/503/504，或传输层超时（含 http.Client 超时触发的
+// context.DeadlineExceeded）。取消（context.Canceled）与 4xx 等错误不重试。
+func isRetryableGenerateError(err error) bool {
+	return IsProviderError(err)
 }
 
 // generateWithRetry 调一次生成；超时或 502 类错误时等待片刻后同一模型再试 1 次。
@@ -121,11 +128,13 @@ func DoTryonWithClientConfig(ctx context.Context, personB64, garmentB64, model, 
 
 // DoTryonWithValidatedImages 使用已完成安全校验的图片结构执行换装
 func DoTryonWithValidatedImages(ctx context.Context, personImg, garmentImg *imagevalidate.ValidatedImage, model, size, lang string, clientConfig *ModelConfig) (resultB64, usedModel, usedPrompt string, err error) {
-	return DoTryonWithValidatedPose(ctx, personImg, garmentImg, model, size, lang, "", clientConfig)
+	return DoTryonWithValidatedPose(ctx, personImg, garmentImg, model, size, lang, "", clientConfig, "")
 }
 
 // DoTryonWithValidatedPose accepts only a server-owned pose ID, never an injected prompt or path.
-func DoTryonWithValidatedPose(ctx context.Context, personImg, garmentImg *imagevalidate.ValidatedImage, model, size, lang, poseID string, clientConfig *ModelConfig) (resultB64, usedModel, usedPrompt string, err error) {
+// userNote 是前端拼好的用户补充说明（开关选项+自由文本，阶段 3 A8）：
+// 只作纯文本追加到模板提示词之后（见 AppendUserNote），不解析其中任何结构化指令。
+func DoTryonWithValidatedPose(ctx context.Context, personImg, garmentImg *imagevalidate.ValidatedImage, model, size, lang, poseID string, clientConfig *ModelConfig, userNote string) (resultB64, usedModel, usedPrompt string, err error) {
 	if poseID != "" && !ValidPoseID(poseID) {
 		return "", "", "", gerror.New("写真姿势无效")
 	}
@@ -166,6 +175,9 @@ func DoTryonWithValidatedPose(ctx context.Context, personImg, garmentImg *imagev
 	if poseID != "" {
 		promptStr = buildPortraitPrompt(poseID)
 	}
+
+	// 阶段 3（A8）：用户补充说明只作纯文本追加，不接受结构化指令。
+	promptStr = AppendUserNote(promptStr, userNote)
 
 	result, err := generateWithRetry(ctx, gen, personB64, garmentB64, promptStr, size)
 	if err != nil {

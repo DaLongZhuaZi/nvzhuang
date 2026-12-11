@@ -258,3 +258,57 @@ func init() {
 	// 确保测试环境未设置任何破坏性环境变量
 	os.Unsetenv("TRYON_API_KEYS")
 }
+
+// TestControllerTryonRejectsOversizedUserNote（阶段 3 A8）：
+// note 超 200 字 → 42207；prompt 超 1000 字 → 42208；
+// 200 字 note 不在校验层被拒。
+func TestControllerTryonRejectsOversizedUserNote(t *testing.T) {
+	s := g.Server("test-ctrl-note")
+	s.Group("/", func(group *ghttp.RouterGroup) {
+		group.Middleware(middleware.RequestID)
+		group.Bind(NewV1())
+	})
+	s.SetPort(0)
+	_ = s.Start()
+	defer s.Shutdown()
+
+	port := strings.Split(s.GetListenedAddress(), ":")[1]
+	client := &http.Client{}
+	post := func(req v1.TryonReq) (int, []byte) {
+		body, _ := json.Marshal(req)
+		r, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+port+"/tryon", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	base := func() v1.TryonReq {
+		return v1.TryonReq{
+			PersonImage:  createTestPNG(300, 300),
+			GarmentImage: createTestPNG(300, 300),
+			Model:        "gemini",
+		}
+	}
+	req1 := base()
+	req1.Note = strings.Repeat("字", 201)
+	code, b := post(req1)
+	if code != 422 || !bytes.Contains(b, []byte("INVALID_NOTE")) {
+		t.Fatalf("expected 422 INVALID_NOTE, got %d %s", code, b)
+	}
+	req2 := base()
+	req2.Prompt = strings.Repeat("字", 1001)
+	code, b = post(req2)
+	if code != 422 || !bytes.Contains(b, []byte("INVALID_PROMPT")) {
+		t.Fatalf("expected 422 INVALID_PROMPT, got %d %s", code, b)
+	}
+	req3 := base()
+	req3.Note = strings.Repeat("字", 200)
+	code, b = post(req3)
+	if code == 422 && bytes.Contains(b, []byte("INVALID_NOTE")) {
+		t.Fatalf("200-char note must not be rejected: %d %s", code, b)
+	}
+}

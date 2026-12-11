@@ -61,6 +61,30 @@ func (q *DailyQuotaTracker) CheckAndDeduct(principalID string) bool {
 	return q.checkAndDeductMemoryLocked(key)
 }
 
+// Refund 把指定 principal 今天的每日额度回补 1 次（不低于 0），用于取消的
+// 生成。调用方须保证每笔扣减最多回补一次；无 store 时只动内存计数。
+func (q *DailyQuotaTracker) Refund(principalID string) {
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	todayStr := time.Now().UTC().Format("2006-01-02")
+	key := principalID + ":" + todayStr
+	if q.store != nil {
+		// 存储故障时不静默丢回补：落到内存计数，避免额度永久少算。
+		if err := q.store.QuotaRefund(key); err != nil {
+			if q.usage[key] > 0 {
+				q.usage[key]--
+			}
+		}
+		return
+	}
+	if q.usage[key] > 0 {
+		q.usage[key]--
+	}
+}
+
 func (q *DailyQuotaTracker) checkAndDeductMemoryLocked(key string) bool {
 	now := time.Now().UTC()
 	// 每 12 小时清理一次历史过期的日期数据

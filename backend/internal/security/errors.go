@@ -44,6 +44,11 @@ var (
 	ErrImageFileTooLarge       = NewAPIError(422, 42203, "IMAGE_FILE_TOO_LARGE", "图片文件过大，请压缩后重试")
 	ErrImageDimensionsInvalid  = NewAPIError(422, 42204, "IMAGE_DIMENSIONS_INVALID", "图片尺寸不符合要求")
 	ErrImagePixelLimitExceeded = NewAPIError(422, 42205, "IMAGE_PIXEL_LIMIT_EXCEEDED", "图片像素过高，请缩小后重试")
+	// 49901 是本地分叉新增：生成被取消（前端 POST /tryon/cancel 或浏览器中断）。
+	ErrGenerationCancelled = NewAPIError(499, 49901, "GENERATION_CANCELLED", "生成已取消")
+	// 40401 是本地分叉新增：取消的任务不存在或已完成。
+	ErrTaskNotFound = NewAPIError(404, 40401, "TASK_NOT_FOUND", "任务不存在或已完成")
+
 	// 50001 是本地分叉新增：模型调用失败的统一出口（上游细节只进日志，不进响应）。
 	ErrProviderError = NewAPIError(502, 50001, "PROVIDER_ERROR", "模型服务暂时不可用，请稍后重试")
 )

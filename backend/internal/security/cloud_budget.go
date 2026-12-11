@@ -84,6 +84,39 @@ func (t *CloudBudgetTracker) CheckAndDeduct(principalID string) bool {
 	return t.checkAndDeductMemoryLocked(today, principalID)
 }
 
+// Refund 把指定 principal 今天的云端预算回补 1 次（全局与单调用方各减 1，
+// 不低于 0），用于取消的生成。调用方须保证每笔扣减最多回补一次。
+func (t *CloudBudgetTracker) Refund(principalID string) {
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	today := time.Now().UTC().Format("2006-01-02")
+	if t.store != nil {
+		globalKey := "cloud:global:" + today
+		principalKey := "cloud:principal:" + principalID + ":" + today
+		// 其中一项回补失败时另一项仍继续；失败的那项落到内存计数兜底。
+		if err := t.store.QuotaRefund(globalKey); err != nil && t.globalUsage[today] > 0 {
+			t.globalUsage[today]--
+		}
+		if err := t.store.QuotaRefund(principalKey); err != nil {
+			principalMemKey := principalID + ":" + today
+			if t.principalUsage[principalMemKey] > 0 {
+				t.principalUsage[principalMemKey]--
+			}
+		}
+		return
+	}
+	principalKey := principalID + ":" + today
+	if t.globalUsage[today] > 0 {
+		t.globalUsage[today]--
+	}
+	if t.principalUsage[principalKey] > 0 {
+		t.principalUsage[principalKey]--
+	}
+}
+
 func (t *CloudBudgetTracker) checkAndDeductMemoryLocked(today, principalID string) bool {
 	now := time.Now().UTC()
 	if now.Sub(t.lastCleanup) > 12*time.Hour {

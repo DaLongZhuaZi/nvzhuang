@@ -35,9 +35,9 @@ func authFreePath(path string) bool {
 	return false
 }
 
-// needsAuth 要求鉴权的路径：换装与全部 /api/v1/*（除登录/状态外）。
+// needsAuth 要求鉴权的路径：换装、取消换装与全部 /api/v1/*（除登录/状态外）。
 func needsAuth(path string) bool {
-	if path == "/tryon" {
+	if path == "/tryon" || path == "/tryon/cancel" {
 		return true
 	}
 	return strings.HasPrefix(path, "/api/v1/")

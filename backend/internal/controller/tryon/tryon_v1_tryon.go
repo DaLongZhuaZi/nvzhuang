@@ -114,9 +114,20 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 	}
 	defer release()
 
+	// 5. 登记本次生成任务（A3 真取消）：任务 ID 即 request_id，派生可取消的
+	// ctx 供模型调用使用；正常完成/失败/取消时 defer 删除登记。
+	taskID := middleware.GetRequestID(r)
+	if taskID == "" {
+		taskID = middleware.GenerateRequestID()
+	}
+	genCtx, cancelGen := context.WithCancel(ctx)
+	tryon.RegisterGenerationTask(taskID, principalID, cancelGen)
+	defer tryon.UnregisterGenerationTask(taskID)
+	defer cancelGen()
+
 	genStart := time.Now()
 	imageB64, model, prompt, err := tryon.DoTryonWithValidatedPose(
-		ctx,
+		genCtx,
 		personImg,
 		garmentImg,
 		req.Model,
@@ -126,6 +137,14 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		clientConfig,
 	)
 	if err != nil {
+		if genCtx.Err() == context.Canceled {
+			// 本次生成被取消（POST /tryon/cancel 或浏览器中断）：回补已扣的
+			// 云端预算与每日额度，历史记一条 cancelled，不写成功历史。
+			refundGeneration(principalID, cloudGeneration)
+			recordGeneration(r, req, principalID, "", "", "", "", genStart, "cancelled", "")
+			middleware.WriteAPIError(r, security.ErrGenerationCancelled)
+			return nil, nil
+		}
 		if poseID != "" {
 			recordGeneration(r, req, principalID, "", "", "", "", genStart, "failed", "50206")
 			middleware.WriteAPIError(r, security.NewAPIError(502, 50206, "portrait_generation_failed", "写真生成失败，请检查图像模型后手动重试"))
@@ -160,7 +179,40 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 		MIME:   imageMIME,
 		Model:  model,
 		Prompt: prompt,
+		TaskID: taskID,
 	}, nil
+}
+
+// CancelTryon 取消一次进行中的换装生成。只允许取消属于同一 principal 的任务；
+// 任务不存在、已完成或不属于该 principal 时返回 404。取消只中断模型调用，
+// 额度回补与历史留痕由进行中的 /tryon handler 在观察到取消后处理。
+func (c *ControllerV1) CancelTryon(ctx context.Context, req *v1.TryonCancelReq) (res *v1.TryonCancelRes, err error) {
+	r := ghttp.RequestFromCtx(ctx)
+	principalID := r.GetCtxVar(middleware.CtxPrincipalID).String()
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	if !tryon.CancelGenerationTask(req.TaskID, principalID) {
+		middleware.WriteAPIError(r, security.ErrTaskNotFound)
+		return nil, nil
+	}
+	return &v1.TryonCancelRes{Cancelled: true, TaskID: req.TaskID}, nil
+}
+
+// refundGeneration 把一次取消的生成已扣的额度回补：每日额度必扣所以必补；
+// 云端预算只在本次是云端生成时扣过、才补。每笔扣减最多回补一次（只在取消
+// 分支调用，正常失败不回补）。
+func refundGeneration(principalID string, cloud bool) {
+	secService := security.GetService()
+	if secService == nil {
+		return
+	}
+	if secService.DailyQuotaTracker != nil {
+		secService.DailyQuotaTracker.Refund(principalID)
+	}
+	if cloud && secService.CloudBudgetTracker != nil {
+		secService.CloudBudgetTracker.Refund(principalID)
+	}
 }
 
 func (c *ControllerV1) ComfyUIHealth(ctx context.Context, req *v1.ComfyUIHealthReq) (res *v1.ComfyUIHealthRes, err error) {

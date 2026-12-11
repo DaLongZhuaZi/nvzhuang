@@ -50,6 +50,20 @@ type TryonRes struct {
 	Model string `json:"model" dc:"实际使用的模型"`
 	// 提示词（调试用，可空）
 	Prompt string `json:"prompt,omitempty" dc:"实际使用的提示词"`
+	// 本次生成的任务 ID（即 request_id）：前端取消时用它调 POST /tryon/cancel。
+	TaskID string `json:"task_id,omitempty" dc:"本次生成任务 ID，用于取消"`
+}
+
+type TryonCancelReq struct {
+	g.Meta `path:"/tryon/cancel" method:"post" tags:"换装" summary:"取消进行中的换装生成"`
+	// 待取消的任务 ID（/tryon 响应里的 task_id）
+	TaskID string `json:"task_id" v:"required" dc:"待取消的任务 ID"`
+}
+
+type TryonCancelRes struct {
+	// 是否已取消（任务不存在或已完成时接口直接返回 404，不会走到这里）
+	Cancelled bool   `json:"cancelled" dc:"是否已取消"`
+	TaskID    string `json:"task_id" dc:"被取消的任务 ID"`
 }
 
 type ComfyUIHealthReq struct {

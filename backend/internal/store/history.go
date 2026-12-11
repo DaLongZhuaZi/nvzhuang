@@ -37,7 +37,7 @@ type Generation struct {
 	GarmentSource string `json:"garment_source"`
 	PersonSource  string `json:"person_source"`
 	Size          string `json:"size"`
-	Status        string `json:"status"` // success / failed
+	Status        string `json:"status"` // success / failed / cancelled
 	ErrorCode     string `json:"error_code"`
 	DurationMs    int64  `json:"duration_ms"`
 	ResultPath    string `json:"result_path"`

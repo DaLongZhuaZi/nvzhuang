@@ -38,6 +38,16 @@ func (s *Store) QuotaCheckAndDeduct(key string, limit int) (bool, error) {
 	return true, nil
 }
 
+// QuotaRefund 把一个计数器减 1（不低于 0），用于取消的生成回补额度。
+// 计数器不存在时无操作。调用方须保证每笔扣减最多回补一次。
+func (s *Store) QuotaRefund(key string) error {
+	_, err := s.db.Exec("UPDATE quotas SET n = MAX(n - 1, 0) WHERE k = ?", key)
+	if err != nil {
+		return fmt.Errorf("回补计数器失败: %w", err)
+	}
+	return nil
+}
+
 // QuotaGet 读一个计数器的当前值（不存在返回 0）。
 func (s *Store) QuotaGet(key string) (int, error) {
 	var n int

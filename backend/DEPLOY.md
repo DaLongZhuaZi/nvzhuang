@@ -178,6 +178,7 @@ server {
   ```
 - **脱敏安全存储**：后端仅在内存保存 Token 的 SHA-256 哈希摘要，比对使用恒定时间比对（Constant-Time Compare）防止时序侧信道攻击；日志、错误响应与响应头中绝不打印任何 Token 明文。
 - **前端配置**：用户可在前端「设置中心」的「试穿后端」区域填入「后端访问 Token」（与第三方模型 API Key 完全隔离独立存储）。发起请求时，前端自动在 Header 中注入 `Authorization: Bearer <token>`。
+  > 本地分叉版（2026-11-30，见 §七）已改：浏览器改用站点密码 + 会话 cookie 登录，不再填 Token；`TRYON_API_KEYS` 只留给脚本调用。
 
 ### 2. 严格的 CORS 跨域来源白名单
 - `security.trustedOrigins` 必须配置精确来源域名（如 `https://paipiange.github.io`、`http://localhost:3000`），禁止配置通配符 `*`。
@@ -201,6 +202,7 @@ server {
 - Key 仅保存在服务器本地环境变量、`.env` 或被 Git 忽略的 `config.yaml`，禁止将包含真实 Key 的配置提交到公开仓库。
 - 默认的「服务器预设」模式下，前端不接触服务器 API Key，所有大模型通信均由后端代理中转。
 - 可选的「个人模型配置」由用户主动保存在自己的浏览器，并只随单次 `/tryon` 请求发送。后端不写数据库、配置文件或业务日志；Gemini Key 使用请求头传递，不进入上游 URL。
+  > 本地分叉版（2026-11-30，见 §七）已改：个人配置保存在服务端 SQLite，Key 经站点密码派生密钥 AES-256-GCM 加密存储；浏览器不再随请求发 Key。
 - 个人 Base URL 默认拒绝 localhost、内网与保留地址，且不允许查询参数，避免公开后端被滥用为 SSRF 代理或把 Key 写入 URL。
 
 ### 6. 模型内容安全遵从
@@ -226,3 +228,37 @@ curl -X POST https://api.你的域名/tryon \
 ```
 
 看到这个响应，说明后端已正常运行，即可在前端使用「AI 换装」。
+
+## 七、本地分叉：服务端同步版（2026-11-30）
+
+本仓库的这份部署是**本地分叉**，相对上游改了三处（对应上游 `AGENTS.md §2.2` 的隐私规则）；上游仓库本身未动。设计稿与实施报告见 `../docs/designs/design_draft.md` 与 `../impl/phase-{1,2,3,4}-REPORT.md`。
+
+### 新增环境变量（只有一个）
+- `NVZHUANG_SITE_PASSWORD_BCRYPT`：站点密码的 bcrypt hash（cost 12，8–128 字符）。**首次启动时写入数据库，之后改密码走接口，不再读环境变量**；为空且库里无密码时启动失败并明说缺密码——不允许无密码跑公网。生成方法：`htpasswd -nbB admin '你的密码'` 或用 Go 的 `golang.org/x/crypto/bcrypt` 生成。
+- 个人模型 Key 的加密密钥由站点密码派生（HKDF-SHA256），**不需要第二个环境变量**。
+
+### 数据卷与备份
+- Docker 卷 `nvzhuang-data` 挂到 `/app/data`，里面是 SQLite（`nvzhuang.db`：配置/会话/历史/计数器）与历史图片（`history/<YYYY-MM>/<id>.jpg` + 缩略图）。
+- 备份＝拷走卷内容：`docker run --rm -v nvzhuang-data:/data -v $(pwd):/bak alpine tar czf /bak/nvzhuang-data-YYYYMMDD.tgz -C /data .`（先 `docker stop` 再拷最稳；SQLite 单文件，热拷一般也可用，恢复后以启动日志为准）。
+- 保留策略（`config.yaml` 的 `history:` 段）：默认 200 条 / 90 天 / 2GB，超限按“条数 → 天数 → 磁盘”顺序清理。
+
+### 密码设置与改密码流程
+- 首次部署：`.env` 里写 `NVZHUANG_SITE_PASSWORD_BCRYPT`，启动后用该密码登录（设置中心 → 站点登录）。
+- 改密码：登录后设置中心 → 改密码（当前密码 + 新密码）→ **全部旧会话失效（含当前会话）**，须用新密码重新登录；个人 Key 会自动重加密，无需重填。
+- 退出登录 / 退出所有设备：设置中心 → 站点登录区。会话 cookie 为 HttpOnly，30 天滑动有效期。
+
+### 日志查询姿势
+- 每次请求都有 `request_id`（响应头 `X-Request-ID` 与响应体 `data.request_id` 一致），失败时前端弹窗与设置中心 → 诊断面板直接显示，可一键复制。
+- 查某次失败：`docker logs nvzhuang-backend --since 1h | grep <request_id>`——JSON 日志行含 `route/status/error_code/model/principal`，上游错误另有 `upstream_status/upstream_detail`（已脱敏、截断 200 字）；图片、Key、Token、client_config 永不进日志。
+- 最近 500 条：登录后 `GET /api/v1/logs/recent?limit=100`（设置中心 → 诊断面板就是读它）。
+- 容器日志轮转：json-file `10m × 3`（见根目录 `docker-compose.yml`）。
+
+### 与上游的分叉点清单
+1. 配置与历史保存在服务端 SQLite，换设备登录后同步（上游只存浏览器）。
+2. 个人模型 Key 加密存在服务端（AES-256-GCM），`GET /api/v1/config` 只返回 `{set, last4}`；`useCustom=true` 时换装直接用库里的配置，不再要求浏览器每次在请求体里带 `client_config`（`client_config` 仍兼容老前端）。
+3. 浏览器鉴权改用站点密码 + 会话 cookie；`TRYON_API_KEYS` 的 Bearer Token 只留给脚本调用。
+4. 新增接口：`POST /api/v1/auth/login|logout|logout-all|change-password`、`GET /api/v1/auth/status`、`GET|PUT /api/v1/config`、`POST /api/v1/config/import`、`DELETE /api/v1/config/api-key`、`GET|DELETE /api/v1/history`、`GET /api/v1/history/:id/image`、`POST /api/v1/history/import`、`GET /api/v1/logs/recent`。
+5. 前端：设置中心登录态、模型健康徽标（死模型置灰）、生成进度与取消、一次性迁移横幅（旧 localStorage 设置 + IndexedDB 历史一键导入服务端）；作者社交入口已删，只留 GitHub。
+
+### 回滚
+重部署上一版镜像即可（数据卷不动；新版写进 SQLite 的新表/新字段只做加法，旧版启动时会忽略多余内容——但旧版没有会话鉴权，公网暴露期间请勿长时间停留在旧版）。

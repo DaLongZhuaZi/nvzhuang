@@ -238,7 +238,7 @@ func (o *OpenAIImages) Generate(ctx context.Context, personB64, garmentB64, prom
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("图像 API 错误 (status %d): %s", resp.StatusCode, truncate(string(respBody), 500))
+		return "", NewUpstreamError(o.Name(), resp.StatusCode, string(respBody))
 	}
 
 	var result gptImageResponse
@@ -246,7 +246,7 @@ func (o *OpenAIImages) Generate(ctx context.Context, personB64, garmentB64, prom
 		return "", err
 	}
 	if result.Error != nil {
-		return "", fmt.Errorf("图像 API 错误: %s", result.Error.Message)
+		return "", NewUpstreamError(o.Name(), resp.StatusCode, result.Error.Message)
 	}
 	if len(result.Data) == 0 {
 		return "", fmt.Errorf("图像 API 未返回图片")

@@ -3,8 +3,12 @@ package security
 import (
 	"sync"
 	"time"
+
+	"backend/internal/store"
 )
 
+// CloudBudgetTracker 按日期记云端生成预算（全局 + 单调用方）。
+// 有 store 时计数落 SQLite（重启不归零）；无 store 时用内存 map（老测试路径）。
 type CloudBudgetTracker struct {
 	mu                sync.Mutex
 	globalLimit       int
@@ -12,6 +16,7 @@ type CloudBudgetTracker struct {
 	globalUsage       map[string]int
 	principalUsage    map[string]int
 	lastCleanup       time.Time
+	store             *store.Store
 }
 
 func NewCloudBudgetTracker(globalLimit, perPrincipalLimit int) *CloudBudgetTracker {
@@ -30,6 +35,12 @@ func NewCloudBudgetTracker(globalLimit, perPrincipalLimit int) *CloudBudgetTrack
 	}
 }
 
+// WithStore 给 tracker 接上持久化存储。
+func (t *CloudBudgetTracker) WithStore(s *store.Store) *CloudBudgetTracker {
+	t.store = s
+	return t
+}
+
 func (t *CloudBudgetTracker) CheckAndDeduct(principalID string) bool {
 	if principalID == "" {
 		principalID = "anonymous"
@@ -39,6 +50,42 @@ func (t *CloudBudgetTracker) CheckAndDeduct(principalID string) bool {
 
 	now := time.Now().UTC()
 	today := now.Format("2006-01-02")
+
+	if t.store != nil {
+		if now.Sub(t.lastCleanup) > 12*time.Hour {
+			_ = t.store.QuotaCleanup()
+			t.lastCleanup = now
+		}
+		// 全局与单调用方两项都必须通过才扣减：先查后写分两步做，
+		// 中间由本 tracker 的互斥锁串行化（单进程单写者，SQLite 事务内再次校验）。
+		globalKey := "cloud:global:" + today
+		principalKey := "cloud:principal:" + principalID + ":" + today
+		globalUsed, err := t.store.QuotaGet(globalKey)
+		if err != nil {
+			return t.checkAndDeductMemoryLocked(today, principalID)
+		}
+		principalUsed, err := t.store.QuotaGet(principalKey)
+		if err != nil {
+			return t.checkAndDeductMemoryLocked(today, principalID)
+		}
+		if globalUsed >= t.globalLimit || principalUsed >= t.perPrincipalLimit {
+			return false
+		}
+		if ok, err := t.store.QuotaCheckAndDeduct(globalKey, t.globalLimit); err != nil || !ok {
+			return false
+		}
+		if ok, err := t.store.QuotaCheckAndDeduct(principalKey, t.perPrincipalLimit); err != nil || !ok {
+			// 极小概率：全局扣了、单方超了——把全局那 1 次算作已消耗（不回滚，
+			// 避免跨表事务；预算口径上多算 1 次是安全方向）。
+			return false
+		}
+		return true
+	}
+	return t.checkAndDeductMemoryLocked(today, principalID)
+}
+
+func (t *CloudBudgetTracker) checkAndDeductMemoryLocked(today, principalID string) bool {
+	now := time.Now().UTC()
 	if now.Sub(t.lastCleanup) > 12*time.Hour {
 		t.cleanupLocked(today)
 		t.lastCleanup = now

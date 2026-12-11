@@ -121,7 +121,7 @@ func (g *Gemini) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Gemini API error (status %d): %s", resp.StatusCode, truncate(string(respBody), 500))
+		return "", NewUpstreamError(g.Name(), resp.StatusCode, string(respBody))
 	}
 
 	var result geminiResponse
@@ -129,7 +129,7 @@ func (g *Gemini) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 		return "", err
 	}
 	if result.Error != nil {
-		return "", fmt.Errorf("Gemini API error: %s", result.Error.Message)
+		return "", NewUpstreamError(g.Name(), resp.StatusCode, result.Error.Message)
 	}
 
 	// 从候选内容中提取图片（inline_data）

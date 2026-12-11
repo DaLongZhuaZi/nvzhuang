@@ -25,6 +25,10 @@ func NewAPIError(httpStatus, bizCode int, errCode, message string) *APIError {
 var (
 	ErrAuthRequired = NewAPIError(401, 40101, "AUTH_REQUIRED", "请在设置中心填写后端访问 Token")
 	ErrAuthInvalid  = NewAPIError(401, 40102, "AUTH_INVALID", "后端访问 Token 无效")
+	// 40103/40104 是本地分叉新增：站点密码会话鉴权。
+	ErrSessionRequired = NewAPIError(401, 40103, "SESSION_REQUIRED", "请先登录站点后重试")
+	ErrSessionExpired  = NewAPIError(401, 40104, "SESSION_EXPIRED", "登录已过期，请重新登录")
+	ErrLoginFailed     = NewAPIError(401, 40105, "LOGIN_FAILED", "站点密码错误，请重试")
 
 	ErrOriginNotAllowed = NewAPIError(403, 40301, "ORIGIN_NOT_ALLOWED", "当前页面来源不允许访问后端")
 
@@ -40,4 +44,6 @@ var (
 	ErrImageFileTooLarge       = NewAPIError(422, 42203, "IMAGE_FILE_TOO_LARGE", "图片文件过大，请压缩后重试")
 	ErrImageDimensionsInvalid  = NewAPIError(422, 42204, "IMAGE_DIMENSIONS_INVALID", "图片尺寸不符合要求")
 	ErrImagePixelLimitExceeded = NewAPIError(422, 42205, "IMAGE_PIXEL_LIMIT_EXCEEDED", "图片像素过高，请缩小后重试")
+	// 50001 是本地分叉新增：模型调用失败的统一出口（上游细节只进日志，不进响应）。
+	ErrProviderError = NewAPIError(502, 50001, "PROVIDER_ERROR", "模型服务暂时不可用，请稍后重试")
 )

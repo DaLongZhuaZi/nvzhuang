@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/gogf/gf/v2/frame/g"
+
+	"backend/internal/store"
 )
 
 type SecurityConfig struct {
@@ -15,6 +17,9 @@ type SecurityConfig struct {
 	RateLimit           RateLimitConfig   `json:"rateLimit"`
 	Concurrency         ConcurrencyConfig `json:"concurrency"`
 	CostGuard           CostGuardConfig   `json:"costGuard"`
+	// SitePasswordBcryptEnv 是站点密码 bcrypt hash 的环境变量名；
+	// 首次启动时写入数据库，之后改密码走接口。
+	SitePasswordBcryptEnv string `json:"sitePasswordBcryptEnv"`
 }
 
 type RateLimitConfig struct {
@@ -35,10 +40,54 @@ type CostGuardConfig struct {
 	DailyCloudPerPrincipal int  `json:"dailyCloudPerPrincipal"`
 }
 
+// HistoryConfig 是服务端历史保留策略（config.yaml 顶层 history: 一节）。
+// 三项上限先到为准；每次成功写入后执行一次清理。
+type HistoryConfig struct {
+	MaxItems      int   `json:"maxItems"`
+	RetentionDays int   `json:"retentionDays"`
+	MaxDiskBytes  int64 `json:"maxDiskBytes"`
+}
+
+// DefaultHistoryConfig 是设计稿里的默认值：200 条 / 90 天 / 2GB。
+func DefaultHistoryConfig() HistoryConfig {
+	return HistoryConfig{MaxItems: 200, RetentionDays: 90, MaxDiskBytes: 2147483648}
+}
+
+// LoadHistorySettings 从 config.yaml 顶层 history: 一节读保留策略，
+// 缺失或非法值时用默认值补齐（不报错，沿用本包其他配置节的兜底风格）。
+func LoadHistorySettings(ctx context.Context) HistoryConfig {
+	cfg := DefaultHistoryConfig()
+	val, err := g.Cfg().Get(ctx, "history")
+	if err != nil || val.IsEmpty() {
+		return cfg
+	}
+	_ = val.Scan(&cfg)
+	if cfg.MaxItems <= 0 {
+		cfg.MaxItems = 200
+	}
+	if cfg.RetentionDays <= 0 {
+		cfg.RetentionDays = 90
+	}
+	if cfg.MaxDiskBytes <= 0 {
+		cfg.MaxDiskBytes = 2147483648
+	}
+	return cfg
+}
+
+// toStore 把配置节转成 store 层用的保留策略结构。
+func (c HistoryConfig) toStore() store.HistorySettings {
+	return store.HistorySettings{
+		MaxItems:      c.MaxItems,
+		RetentionDays: c.RetentionDays,
+		MaxDiskBytes:  c.MaxDiskBytes,
+	}
+}
+
 func DefaultSecurityConfig() *SecurityConfig {
 	return &SecurityConfig{
 		AuthRequired: true,
 		APIKeysEnv:   "TRYON_API_KEYS",
+		SitePasswordBcryptEnv: "NVZHUANG_SITE_PASSWORD_BCRYPT",
 		TrustedOrigins: []string{
 			"https://paipiange.github.io",
 			"http://localhost:3000",
@@ -80,6 +129,9 @@ func LoadSecurityConfig(ctx context.Context) (*SecurityConfig, error) {
 
 	if cfg.APIKeysEnv == "" {
 		cfg.APIKeysEnv = "TRYON_API_KEYS"
+	}
+	if cfg.SitePasswordBcryptEnv == "" {
+		cfg.SitePasswordBcryptEnv = "NVZHUANG_SITE_PASSWORD_BCRYPT"
 	}
 	cfg.CostGuard.RequireAcknowledgement = g.Cfg().MustGet(ctx, "security.costGuard.requireAcknowledgement", true).Bool()
 	if len(cfg.TrustedOrigins) == 0 {

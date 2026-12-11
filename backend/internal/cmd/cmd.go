@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"os"
 
 	_ "github.com/gogf/gf/contrib/drivers/mysql/v2"
 	"github.com/gogf/gf/v2/frame/g"
@@ -10,8 +11,13 @@ import (
 	"github.com/gogf/gf/v2/os/gcmd"
 	"github.com/gogf/gf/v2/os/gfile"
 
+	"backend/internal/auth"
 	"backend/internal/configenv"
+	authController "backend/internal/controller/auth"
+	"backend/internal/controller/config"
 	"backend/internal/controller/hello"
+	"backend/internal/controller/history"
+	logsController "backend/internal/controller/logs"
 	"backend/internal/controller/mobile"
 	"backend/internal/controller/tryon"
 	voiceController "backend/internal/controller/voice"
@@ -79,13 +85,25 @@ var (
 			if err != nil {
 				return err
 			}
+			// 会话服务：站点密码 hash 首次启动时从环境变量写入数据库；
+			// 之后改密码走接口，不再依赖环境变量。
+			authSvc := auth.NewService(secService.Store)
+			auth.SetDefaultService(authSvc)
+			if err := authSvc.EnsureSitePassword(os.Getenv(secService.Config.SitePasswordBcryptEnv)); err != nil {
+				return err
+			}
+			_ = secService.Store.DeleteExpiredSessions()
 			observabilityService := observability.NewService(observability.LoadConfig(ctx))
 
 			imgLimits := imagevalidate.LoadImageLimits(ctx)
 			corsMw := middleware.NewCORSMiddleware(secService.Config)
 			bodyLimitMw := middleware.NewBodyLimitMiddleware(imgLimits.MaxRequestBodyBytes)
-			authMw := middleware.NewAuthMiddleware(secService.TokenStore)
+			authMw := middleware.NewAuthMiddlewareWithSession(secService.TokenStore, authSvc)
 			rateLimitMw := middleware.NewRateLimitMiddleware(secService.RateLimiter)
+
+			// 请求日志环形缓冲：按 logging.maxLines（默认 500）初始化，
+			// 须在挂载 RequestLogger 之前调用。
+			middleware.InitRequestLogBuffer(g.Cfg().MustGet(ctx, "logging.maxLines", middleware.DefaultRequestLogMaxLines).Int())
 
 			s := g.Server()
 			EnsureServerPort(ctx, s)
@@ -93,6 +111,7 @@ var (
 			// 全局挂载 RequestID 与 CORS 中间件，确保未命中路由的 OPTIONS 预检与 404 响应也能返回 CORS 头
 			s.Use(
 				middleware.RequestID,
+				middleware.RequestLogger,
 				corsMw.Handler,
 				observabilityService.Middleware,
 			)
@@ -107,6 +126,10 @@ var (
 				group.Bind(
 					hello.NewV1(),
 					tryon.NewV1(),
+					authController.NewV1(),
+					config.NewV1(),
+					history.NewV1(),
+					logsController.NewV1(),
 				)
 				mobile.New().RegisterRoutes(group)
 				voiceController.New().RegisterRoutes(group)

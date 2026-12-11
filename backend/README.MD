@@ -179,3 +179,12 @@ backend/
 ├── workflows/            # 固定 ComfyUI API 工作流
 └── manifest/config/      # 配置文件
 ```
+
+## 本地分叉：服务端同步版（2026-11-30）
+
+相对上游的三处改动（上游 `AGENTS.md §2.2` 的隐私规则在此分叉里有意偏离；上游仓库未动）：
+1. **配置与历史服务端化**：SQLite（`/app/data/nvzhuang.db`，Docker 卷 `nvzhuang-data`）存配置/会话/历史/计数器；历史结果图存 `/app/data/history/<YYYY-MM>/<id>.jpg` + 缩略图。换设备登录后同步。
+2. **个人模型 Key 加密存服务端**：AES-256-GCM，密钥由站点密码派生（HKDF-SHA256）；`GET /api/v1/config` 只返回 `{set, last4}`。`useCustom=true` 时换装直接用库里的配置，不再要求浏览器每次发 `client_config`。
+3. **浏览器鉴权改会话**：站点密码 + HttpOnly cookie（30 天），`NVZHUANG_SITE_PASSWORD_BCRYPT` 是唯一新增环境变量（首次启动写入数据库）；Bearer Token 只留给脚本调用。
+
+新增接口见 `DEPLOY.md §七`；设计稿与实施报告见 `../docs/designs/design_draft.md` 与 `../impl/phase-{1,2,3,4}-REPORT.md`。

@@ -100,7 +100,7 @@ func (d *Doubao) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("豆包 API 错误 (status %d): %s", resp.StatusCode, truncate(string(respBody), 500))
+		return "", NewUpstreamError(d.Name(), resp.StatusCode, string(respBody))
 	}
 
 	var result doubaoResponse
@@ -108,7 +108,7 @@ func (d *Doubao) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 		return "", err
 	}
 	if result.Error != nil {
-		return "", fmt.Errorf("豆包 API 错误: %s", result.Error.Message)
+		return "", NewUpstreamError(d.Name(), resp.StatusCode, result.Error.Message)
 	}
 	if len(result.Data) == 0 {
 		return "", fmt.Errorf("豆包 API 未返回图片")

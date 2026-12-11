@@ -225,8 +225,24 @@ security:
     perPrincipal: 1                 # 单调用方最大生图并发数
   costGuard:
     requireAcknowledgement: true    # 云端生图必须由客户端逐次确认可能产生费用；本地 ComfyUI 不受影响
-    dailyCloudGlobal: 100           # 所有调用方每日云端生图总预算（内存计数，重启后重置）
-    dailyCloudPerPrincipal: 20      # 单调用方每日云端生图预算（内存计数，重启后重置）
+    dailyCloudGlobal: 100           # 所有调用方每日云端生图总预算（已持久化到 SQLite，重启后不再重置）
+    dailyCloudPerPrincipal: 20      # 单调用方每日云端生图预算（已持久化到 SQLite，重启后不再重置）
+  # 站点密码的 bcrypt hash 从这里指定的环境变量读取；首次启动写入数据库后，
+  # 改密码走 POST /api/v1/auth/change-password，不再依赖环境变量。
+  # 本文件是模板，禁止写真实 hash。
+  sitePasswordBcryptEnv: "NVZHUANG_SITE_PASSWORD_BCRYPT"
+
+# 服务端历史保留策略（本地分叉新增；上游历史只存浏览器）。
+# 三项上限先到为准；每次成功写入后执行一次清理（删最旧记录及其文件）。
+history:
+  maxItems: 200              # 最多保留条数
+  retentionDays: 90          # 最多保留天数
+  maxDiskBytes: 2147483648   # /app/data/history 磁盘上限（2GB）
+
+# 请求日志环形缓冲（本地分叉新增）：内存里保留最近 N 行，供 GET /api/v1/logs/recent 查询；
+# 结构化日志行同时写 stdout（即 docker logs），按 request_id 可查。
+logging:
+  maxLines: 500
 
 # 请求体与图片安全限制
 upload:

@@ -6,14 +6,21 @@ package tryon
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"time"
 
+	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 
 	"backend/api/tryon/v1"
+	"backend/internal/auth"
+	"backend/internal/controller/history"
 	"backend/internal/imagevalidate"
 	"backend/internal/logic/tryon"
 	"backend/internal/middleware"
 	"backend/internal/security"
+	"backend/internal/store"
 )
 
 type ControllerV1 struct{}
@@ -34,6 +41,9 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 	}
 	secService := security.GetService()
 	imgLimits := imagevalidate.LoadImageLimits(ctx)
+	// 个人模型配置的解析顺序（本地分叉：服务端配置优先）：
+	// 1. 请求体 client_config（老前端 / github.io 镜像，仍只在当次请求内存里用）；
+	// 2. 已登录会话 + 服务端存的个人配置（新前端不再发 client_config）。
 	var clientConfig *tryon.ModelConfig
 	if req.ClientConfig != nil {
 		clientConfig = &tryon.ModelConfig{
@@ -42,6 +52,17 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 			APIKey:   req.ClientConfig.APIKey,
 			BaseURL:  req.ClientConfig.BaseURL,
 			Model:    req.ClientConfig.Model,
+		}
+	} else if r.GetCtxVar(middleware.CtxSessionAuth).Bool() {
+		if authSvc := auth.GetService(); authSvc != nil {
+			if sc, useCustom, err := authSvc.ServerModelConfig(); err != nil {
+				// 个人配置启用但 Key 缺失/解密失败：记一条脱敏日志，返回统一 50001。
+				g.Log().Warningf(ctx, "服务端个人模型配置不可用: %s", security.ScrubSecrets(err.Error()))
+				middleware.WriteAPIError(r, security.ErrProviderError)
+				return nil, nil
+			} else if useCustom {
+				clientConfig = sc
+			}
 		}
 	}
 
@@ -57,6 +78,9 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 	}
 	cloudGeneration, costErr := tryon.IsCloudGeneration(ctx, req.Model, clientConfig)
 	if costErr != nil {
+		// 模型未配置：走 GoFrame 默认信封（code 51 + 稳定文案），
+		// 但先把错误码记下来，供请求日志中间件读取。
+		r.SetCtxVar(middleware.CtxErrorCode, "MODEL_NOT_CONFIGURED")
 		return nil, costErr
 	}
 
@@ -90,6 +114,7 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 	}
 	defer release()
 
+	genStart := time.Now()
 	imageB64, model, prompt, err := tryon.DoTryonWithValidatedPose(
 		ctx,
 		personImg,
@@ -102,15 +127,34 @@ func (c *ControllerV1) Tryon(ctx context.Context, req *v1.TryonReq) (res *v1.Try
 	)
 	if err != nil {
 		if poseID != "" {
+			recordGeneration(r, req, principalID, "", "", "", "", genStart, "failed", "50206")
 			middleware.WriteAPIError(r, security.NewAPIError(502, 50206, "portrait_generation_failed", "写真生成失败，请检查图像模型后手动重试"))
 			return nil, nil
 		}
-		return nil, err
+		// 模型调用失败统一走 50001：上游细节只进服务端日志（脱敏后），
+		// 不进响应——此前这里直接 return nil, err，走 GoFrame 默认信封包上游原文。
+		var upErr *tryon.UpstreamError
+		if errors.As(err, &upErr) {
+			// 上游状态码与脱敏后的短文本记进 ctx，供请求日志中间件写进日志行。
+			r.SetCtxVar(middleware.CtxUpstreamStatus, upErr.StatusCode)
+			r.SetCtxVar(middleware.CtxUpstreamDetail, upErr.Detail)
+			g.Log().Warningf(ctx, "换装生成失败 request_id=%s provider=%s upstream_status=%d detail=%s",
+				middleware.GetRequestID(r), upErr.Provider, upErr.StatusCode, upErr.Detail)
+		} else {
+			g.Log().Warningf(ctx, "换装生成失败 request_id=%s: %s", middleware.GetRequestID(r), security.ScrubSecrets(err.Error()))
+		}
+		recordGeneration(r, req, principalID, "", "", "", "", genStart, "failed", "50001")
+		middleware.WriteAPIError(r, security.ErrProviderError)
+		return nil, nil
 	}
 	imageMIME, err := tryon.DetectGeneratedImageMIME(imageB64)
 	if err != nil {
-		return nil, err
+		g.Log().Warningf(ctx, "结果图片解析失败 request_id=%s: %s", middleware.GetRequestID(r), security.ScrubSecrets(err.Error()))
+		recordGeneration(r, req, principalID, model, prompt, "", "", genStart, "failed", "50001")
+		middleware.WriteAPIError(r, security.ErrProviderError)
+		return nil, nil
 	}
+	recordGeneration(r, req, principalID, model, prompt, imageB64, imageMIME, genStart, "success", "")
 	return &v1.TryonRes{
 		Image:  imageB64,
 		MIME:   imageMIME,
@@ -135,7 +179,16 @@ func (c *ControllerV1) ComfyUIHealth(ctx context.Context, req *v1.ComfyUIHealthR
 }
 
 func (c *ControllerV1) ProviderHealth(ctx context.Context, req *v1.ProviderHealthReq) (res *v1.ProviderHealthRes, err error) {
+	// 已登录会话：个人模型配置覆盖对应别名的检查结果，否则“测试连接”
+	// 会把用户已配好的模型也报成不可用，前端还会把它置灰。
 	checks := tryon.CheckImageProviders(ctx)
+	if r := ghttp.RequestFromCtx(ctx); r.GetCtxVar(middleware.CtxSessionAuth).Bool() {
+		if authSvc := auth.GetService(); authSvc != nil {
+			if sc, useCustom, svcErr := authSvc.ServerModelConfig(); svcErr == nil && useCustom && sc != nil {
+				checks = tryon.CheckImageProvidersWithPersonal(ctx, sc)
+			}
+		}
+	}
 	items := make([]v1.ProviderHealthItem, 0, len(checks))
 	for _, check := range checks {
 		items = append(items, v1.ProviderHealthItem{
@@ -152,4 +205,60 @@ func (c *ControllerV1) ProviderHealth(ctx context.Context, req *v1.ProviderHealt
 		GenerationRequestMade: false,
 		Providers:             items,
 	}, nil
+}
+
+// recordGeneration 把一次换装尝试记进服务端历史（阶段 2）。
+// 来源字段来自请求体（仅展示用，不参与生成）；缺失时按 upload 处理。
+// 历史写入失败不影响本次换装响应（RecordGeneration 内部只记日志）。
+func recordGeneration(r *ghttp.Request, req *v1.TryonReq, principalID, model, prompt, imageB64, mime string, start time.Time, status, errorCode string) {
+	// 失败时 DoTryon 未返回解析后的模型别名（model 为空），日志行改用请求里的
+	// 模型别名，免得失败记录丢了 model 字段；历史记录本身仍按阶段 2 的口径
+	// 存 model（失败时为空），此处只影响日志行，不改历史语义。
+	logModel := model
+	if logModel == "" {
+		logModel = req.Model
+	}
+	if logModel != "" {
+		// 解析后的模型别名记进 ctx，供请求日志中间件写进日志行。
+		r.SetCtxVar(middleware.CtxLogModel, logModel)
+	}
+	secService := security.GetService()
+	if secService == nil || secService.Store == nil {
+		return
+	}
+	garmentSource := strings.TrimSpace(req.GarmentSource)
+	if garmentSource != "gallery" && garmentSource != "upload" {
+		garmentSource = "upload"
+	}
+	personSource := strings.TrimSpace(req.PersonSource)
+	if personSource == "" {
+		personSource = "upload"
+	}
+	provider := model
+	if req.ClientConfig != nil && req.ClientConfig.Provider != "" {
+		provider = req.ClientConfig.Provider
+	}
+	rec := &store.Generation{
+		ID:            store.NewGenerationID(),
+		RequestID:     middleware.GetRequestID(r),
+		CreatedAt:     time.Now().UnixMilli(),
+		Principal:     principalID,
+		Model:         model,
+		Provider:      provider,
+		GarmentID:     strings.TrimSpace(req.GarmentID),
+		GarmentSource: garmentSource,
+		PersonSource:  personSource,
+		Size:          req.Size,
+		Status:        status,
+		ErrorCode:     errorCode,
+		DurationMs:    time.Since(start).Milliseconds(),
+		Prompt:        prompt,
+	}
+	if len(rec.GarmentID) > 128 {
+		rec.GarmentID = rec.GarmentID[:128]
+	}
+	if len(rec.PersonSource) > 128 {
+		rec.PersonSource = rec.PersonSource[:128]
+	}
+	history.RecordGeneration(r.Context(), secService.Store, history.Settings(), rec, imageB64, mime)
 }

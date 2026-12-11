@@ -23,6 +23,12 @@ type TryonReq struct {
 	ClientConfig *ClientModelConfig `json:"client_config,omitempty" dc:"当前请求临时使用的用户模型配置"`
 	// 云端模型可能产生费用；客户端必须对每次云端生成显式确认。本地 ComfyUI 不要求。
 	CostAcknowledged bool `json:"cost_acknowledged" dc:"已确认本次云端生成可能消耗模型额度"`
+	// 以下三个字段仅供服务端历史记录展示用（本地分叉新增；不参与生成）：
+	// 服装在图库里的 ID（上传服装时为空），服装来源 gallery/upload，
+	// 人像来源 portrait:<模特ID>/upload。缺失时服务端按 upload 处理。
+	GarmentID     string `json:"garment_id,omitempty" dc:"服装图库 ID（上传时为空）"`
+	GarmentSource string `json:"garment_source,omitempty" dc:"服装来源：gallery/upload"`
+	PersonSource  string `json:"person_source,omitempty" dc:"人像来源：portrait:<模特ID>/upload"`
 }
 
 // ClientModelConfig 用户在浏览器设置中心保存的模型配置。

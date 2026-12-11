@@ -90,12 +90,15 @@ func (m *AuthMiddleware) Handler(r *ghttp.Request) {
 			}
 			return
 		}
-		principalID, ok := m.tokenStore.ValidateToken(token)
-		if !ok {
+		// 阶段 3（A6）：Bearer Token 与会话登录统一为固定 principal site-user
+		//（单站点单用户）。Token 哈希派生的旧 principal（如 f82685b81f191089）
+		// 只用于校验是否持有有效 Token，不再进入限流/额度/历史；
+		// 历史 quotas 行不改（只读归档），新计数从 site-user 开始。
+		if _, ok := m.tokenStore.ValidateToken(token); !ok {
 			WriteAPIError(r, security.ErrAuthInvalid)
 			return
 		}
-		m.setPrincipal(r, principalID, false)
+		m.setPrincipal(r, auth.SiteUserPrincipal, false)
 	} else {
 		// 未开启鉴权模式
 		principalID := ""

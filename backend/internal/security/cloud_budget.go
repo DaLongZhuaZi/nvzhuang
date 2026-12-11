@@ -117,6 +117,44 @@ func (t *CloudBudgetTracker) Refund(principalID string) {
 	}
 }
 
+// Remaining 返回指定 principal 今天还剩几次云端生成（单方剩余，全局剩余，
+// 均不低于 0，阶段 3 A5/A17/A18）。有 store 时读 SQLite 计数（与
+// CheckAndDeduct 同一来源，重启不归零）；无 store 时读内存计数。
+func (t *CloudBudgetTracker) Remaining(principalID string) (perPrincipal, global int) {
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	today := time.Now().UTC().Format("2006-01-02")
+	globalKey := "cloud:global:" + today
+	principalKey := "cloud:principal:" + principalID + ":" + today
+	if t.store != nil {
+		globalUsed, err1 := t.store.QuotaGet(globalKey)
+		principalUsed, err2 := t.store.QuotaGet(principalKey)
+		if err1 == nil && err2 == nil {
+			perPrincipal = t.perPrincipalLimit - principalUsed
+			if perPrincipal < 0 {
+				perPrincipal = 0
+			}
+			global = t.globalLimit - globalUsed
+			if global < 0 {
+				global = 0
+			}
+			return perPrincipal, global
+		}
+	}
+	perPrincipal = t.perPrincipalLimit - t.principalUsage[principalID+":"+today]
+	if perPrincipal < 0 {
+		perPrincipal = 0
+	}
+	global = t.globalLimit - t.globalUsage[today]
+	if global < 0 {
+		global = 0
+	}
+	return perPrincipal, global
+}
+
 func (t *CloudBudgetTracker) checkAndDeductMemoryLocked(today, principalID string) bool {
 	now := time.Now().UTC()
 	if now.Sub(t.lastCleanup) > 12*time.Hour {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/gogf/gf/v2/net/ghttp"
 
@@ -86,6 +87,35 @@ func (c *ControllerV1) Image(ctx context.Context, req *v1.HistoryImageReq) (res 
 	r.Response.Header().Set("Cache-Control", "private, max-age=86400")
 	r.Response.Write(data)
 	return nil, nil
+}
+
+// Export 导出全部历史记录为 JSON 清单（阶段 3 A19）：
+// 含 id/created_at/model/provider/size/status/error_code 与结果图相对路径，
+// 不含图片 base64。清理逻辑本身不动（仍按 200 条/90 天/2GB 上限）。
+func (c *ControllerV1) Export(ctx context.Context, req *v1.HistoryExportReq) (res *v1.HistoryExportRes, err error) {
+	r := ghttp.RequestFromCtx(ctx)
+	if req.Format != "" && req.Format != "json" {
+		middleware.WriteAPIError(r, security.NewAPIError(400, 40002, "EXPORT_FORMAT_UNSUPPORTED", "仅支持 format=json"))
+		return nil, nil
+	}
+	st := historyStore()
+	if st == nil {
+		middleware.WriteAPIError(r, security.ErrProviderError)
+		return nil, nil
+	}
+	records, err := collectExportRecords(st)
+	if err != nil {
+		middleware.WriteAPIError(r, security.ErrProviderError)
+		return nil, nil
+	}
+	if records == nil {
+		records = []*v1.HistoryExportItem{}
+	}
+	return &v1.HistoryExportRes{
+		ExportedAt: time.Now().UnixMilli(),
+		Count:      len(records),
+		Records:    records,
+	}, nil
 }
 
 // Delete 删一条历史记录（含文件）；不存在时返回 deleted=false，不报错。

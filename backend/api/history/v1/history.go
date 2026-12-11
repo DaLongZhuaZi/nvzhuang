@@ -19,6 +19,10 @@ type HistoryItem struct {
 	// 结果图与缩略图的服务端地址（须会话才能打开）。
 	ImageURL string `json:"image_url"`
 	ThumbURL string `json:"thumb_url"`
+	// 过期信息（阶段 3 A19）：expires_at 是创建时间 + 保留天数（默认 90 天）；
+	// expiring_soon 表示 7 天内过期。清理逻辑本身不动（仍按 200 条/90 天/2GB 上限）。
+	ExpiresAt    int64 `json:"expires_at"`
+	ExpiringSoon bool  `json:"expiring_soon"`
 }
 
 // HistoryListReq 历史列表（倒序分页；before 是上一页最后一条的 id）。
@@ -66,6 +70,34 @@ type HistoryClearReq struct {
 // HistoryClearRes 清空结果。
 type HistoryClearRes struct {
 	Cleared bool `json:"cleared"`
+}
+
+// HistoryExportItem 是导出清单里的一条记录（阶段 3 A19）：
+// 只有元数据与结果图相对路径，不含图片 base64，以免导出过大。
+type HistoryExportItem struct {
+	ID           string `json:"id"`
+	CreatedAt    int64  `json:"created_at"`
+	Model        string `json:"model"`
+	Provider     string `json:"provider"`
+	Size         string `json:"size"`
+	Status       string `json:"status"`
+	ErrorCode    string `json:"error_code"`
+	ResultPath   string `json:"result_path"`
+	ExpiresAt    int64  `json:"expires_at"`
+	ExpiringSoon bool   `json:"expiring_soon"`
+}
+
+// HistoryExportReq 导出全部历史记录为 JSON 清单（阶段 3 A19）。
+type HistoryExportReq struct {
+	g.Meta `path:"/api/v1/history/export" method:"get" tags:"历史" summary:"导出全部历史记录（JSON 清单）"`
+	Format string `json:"format" dc:"导出格式，仅支持 json（缺省即 json）"`
+}
+
+// HistoryExportRes 导出结果。
+type HistoryExportRes struct {
+	ExportedAt int64                `json:"exported_at"`
+	Count      int                  `json:"count"`
+	Records    []*HistoryExportItem `json:"records"`
 }
 
 // HistoryImportItem 是浏览器旧 IndexedDB 里的一条记录（一次性导入用）。

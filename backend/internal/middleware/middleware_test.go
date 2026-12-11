@@ -214,7 +214,7 @@ func TestAuthMiddleware(t *testing.T) {
 	s.Group("/", func(group *ghttp.RouterGroup) {
 		group.Middleware(RequestID, authMw.Handler)
 		group.POST("/tryon", func(r *ghttp.Request) {
-			r.Response.Write("success")
+			r.Response.Write(r.GetCtxVar(CtxPrincipalID).String())
 		})
 	})
 	s.SetPort(0)
@@ -277,6 +277,12 @@ func TestAuthMiddleware(t *testing.T) {
 	defer respValid.Body.Close()
 	if respValid.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", respValid.StatusCode)
+	}
+	// 阶段 3（A6）：Bearer Token 不再派生 token 哈希 principal，
+	// 与会话登录统一为固定 principal site-user。
+	bodyValid, _ := io.ReadAll(respValid.Body)
+	if string(bodyValid) != "site-user" {
+		t.Fatalf("bearer principal = %q, want site-user", string(bodyValid))
 	}
 }
 
@@ -373,5 +379,52 @@ func TestRateLimitMiddleware(t *testing.T) {
 	_ = json.NewDecoder(resp2.Body).Decode(&res)
 	if res.Code != 42901 || res.Data.ErrorCode != "RATE_LIMITED" {
 		t.Fatalf("unexpected 429 response: %+v", res)
+	}
+}
+
+// TestWriteAPIErrorWithExtra（阶段 3 A16/A17）：extra 键合并进 data，
+// error_code/request_id 不可被覆盖。
+func TestWriteAPIErrorWithExtra(t *testing.T) {
+	s := g.Server("test-write-api-error-extra")
+	s.Group("/", func(group *ghttp.RouterGroup) {
+		group.Middleware(RequestID)
+		group.GET("/boom", func(r *ghttp.Request) {
+			WriteAPIErrorWithExtra(r, security.NewAPIError(502, 50001, "PROVIDER_ERROR", "模型服务暂时不可用，请稍后重试"), map[string]any{
+				"suggested_models": []map[string]string{{"alias": "doubao", "display_name": "doubao-seedream"}},
+				"error_code":       "FORGED",
+			})
+		})
+	})
+	s.SetPort(0)
+	_ = s.Start()
+	defer s.Shutdown()
+	port := strings.Split(s.GetListenedAddress(), ":")[1]
+	resp, err := http.Get("http://127.0.0.1:" + port + "/boom")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 502 {
+		t.Fatalf("expected 502, got %d", resp.StatusCode)
+	}
+	var res struct {
+		Code int `json:"code"`
+		Data struct {
+			ErrorCode string `json:"error_code"`
+			Suggested []struct {
+				Alias       string `json:"alias"`
+				DisplayName string `json:"display_name"`
+			} `json:"suggested_models"`
+		} `json:"data"`
+	}
+	b, _ := io.ReadAll(resp.Body)
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Code != 50001 || res.Data.ErrorCode != "PROVIDER_ERROR" {
+		t.Fatalf("error_code must not be overridable by extra: %+v", res)
+	}
+	if len(res.Data.Suggested) != 1 || res.Data.Suggested[0].Alias != "doubao" {
+		t.Fatalf("suggested_models missing: %+v", res)
 	}
 }

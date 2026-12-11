@@ -19,6 +19,7 @@ import (
 	"backend/internal/controller/history"
 	logsController "backend/internal/controller/logs"
 	"backend/internal/controller/mobile"
+	statsController "backend/internal/controller/stats"
 	"backend/internal/controller/tryon"
 	voiceController "backend/internal/controller/voice"
 	"backend/internal/imagevalidate"
@@ -100,6 +101,10 @@ var (
 			bodyLimitMw := middleware.NewBodyLimitMiddleware(imgLimits.MaxRequestBodyBytes)
 			authMw := middleware.NewAuthMiddlewareWithSession(secService.TokenStore, authSvc)
 			rateLimitMw := middleware.NewRateLimitMiddleware(secService.RateLimiter)
+			// 阶段 3（A6）：principal 派生规则确认——会话登录与 Bearer Token
+			// 统一为固定 principal site-user（单站点单用户）；历史 quotas 行
+			// 不改（只读归档），新计数从 site-user 开始；未开启鉴权时回退 ip:<client-ip>。
+			g.Log().Infof(ctx, "principal 派生规则：会话登录与 Bearer Token 统一为 %s（单站点单用户）；未开启鉴权时回退 ip:<client-ip>", auth.SiteUserPrincipal)
 
 			// 请求日志环形缓冲：按 logging.maxLines（默认 500）初始化，
 			// 须在挂载 RequestLogger 之前调用。
@@ -129,6 +134,7 @@ var (
 					authController.NewV1(),
 					config.NewV1(),
 					history.NewV1(),
+					statsController.NewV1(),
 					logsController.NewV1(),
 				)
 				mobile.New().RegisterRoutes(group)

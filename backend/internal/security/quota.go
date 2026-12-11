@@ -85,6 +85,31 @@ func (q *DailyQuotaTracker) Refund(principalID string) {
 	}
 }
 
+// Remaining 返回指定 principal 今天还剩几次每日额度（不低于 0，阶段 3 A5/A17/A18）。
+// 有 store 时读 SQLite 计数（与 CheckAndDeduct 同一来源，重启不归零）；
+// 无 store 时读内存计数。
+func (q *DailyQuotaTracker) Remaining(principalID string) int {
+	if principalID == "" {
+		principalID = "anonymous"
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	todayStr := time.Now().UTC().Format("2006-01-02")
+	key := principalID + ":" + todayStr
+	if q.store != nil {
+		if used, err := q.store.QuotaGet(key); err == nil {
+			if q.dailyLimit-used < 0 {
+				return 0
+			}
+			return q.dailyLimit - used
+		}
+	}
+	if q.dailyLimit-q.usage[key] < 0 {
+		return 0
+	}
+	return q.dailyLimit - q.usage[key]
+}
+
 func (q *DailyQuotaTracker) checkAndDeductMemoryLocked(key string) bool {
 	now := time.Now().UTC()
 	// 每 12 小时清理一次历史过期的日期数据

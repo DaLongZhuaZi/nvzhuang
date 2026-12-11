@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gogf/gf/v2/frame/g"
 
@@ -54,6 +55,7 @@ func historyDir(st *store.Store) string {
 
 // toItem 把库里的记录转成前端用的条目（含图片 URL，不含 base64）。
 func toItem(g *store.Generation) *v1.HistoryItem {
+	expiresAt, expiringSoon := expiryFor(g.CreatedAt)
 	item := &v1.HistoryItem{
 		ID:            g.ID,
 		RequestID:     g.RequestID,
@@ -67,6 +69,8 @@ func toItem(g *store.Generation) *v1.HistoryItem {
 		Status:        g.Status,
 		ErrorCode:     g.ErrorCode,
 		DurationMs:    g.DurationMs,
+		ExpiresAt:     expiresAt,
+		ExpiringSoon:  expiringSoon,
 	}
 	if g.ResultPath != "" {
 		item.ImageURL = "/api/v1/history/" + g.ID + "/image"
@@ -75,6 +79,62 @@ func toItem(g *store.Generation) *v1.HistoryItem {
 		item.ThumbURL = "/api/v1/history/" + g.ID + "/image?thumb=1"
 	}
 	return item
+}
+
+// expiryFor 按保留策略算一条记录的过期时间（阶段 3 A19）：
+// expires_at = 创建时间 + 保留天数（默认 90 天）；expiring_soon 表示
+// 7 天内过期（已过期的不算“即将过期”，只算已过期）。
+func expiryFor(createdAt int64) (expiresAt int64, expiringSoon bool) {
+	days := Settings().RetentionDays
+	if days <= 0 {
+		days = 90
+	}
+	expiresAt = createdAt + int64(days)*24*60*60*1000
+	now := time.Now().UnixMilli()
+	expiringSoon = now < expiresAt && expiresAt-now <= 7*24*60*60*1000
+	return expiresAt, expiringSoon
+}
+
+// toExportItem 把库里的记录转成导出清单条目（阶段 3 A19）：
+// 只有元数据与结果图相对路径，不含图片 base64。
+func toExportItem(g *store.Generation) *v1.HistoryExportItem {
+	expiresAt, expiringSoon := expiryFor(g.CreatedAt)
+	return &v1.HistoryExportItem{
+		ID:           g.ID,
+		CreatedAt:    g.CreatedAt,
+		Model:        g.Model,
+		Provider:     g.Provider,
+		Size:         g.Size,
+		Status:       g.Status,
+		ErrorCode:    g.ErrorCode,
+		ResultPath:   g.ResultPath,
+		ExpiresAt:    expiresAt,
+		ExpiringSoon: expiringSoon,
+	}
+}
+
+// collectExportRecords 分页取全部历史记录（阶段 3 A19）：
+// 保留策略上限 200 条，分页循环可覆盖全部；顺序与列表一致（倒序）。
+func collectExportRecords(st *store.Store) ([]*v1.HistoryExportItem, error) {
+	var out []*v1.HistoryExportItem
+	var before string
+	for {
+		page, err := st.ListGenerations(100, before)
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, g := range page {
+			out = append(out, toExportItem(g))
+		}
+		before = page[len(page)-1].ID
+		if len(page) < 100 {
+			break
+		}
+	}
+	return out, nil
 }
 
 // safeHistoryFile 把库里存的相对路径解析成 historyDir 下的绝对路径，

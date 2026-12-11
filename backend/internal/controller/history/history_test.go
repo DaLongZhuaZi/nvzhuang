@@ -86,3 +86,77 @@ func TestRecordGenerationFailed(t *testing.T) {
 func TestRecordGenerationNilStore(t *testing.T) {
 	RecordGeneration(context.Background(), nil, store.DefaultHistorySettings(), &store.Generation{ID: "x"}, "", "")
 }
+
+// TestExpiryFor（阶段 3 A19）：expires_at = 创建时间 + 90 天；
+// 7 天内过期为 expiring_soon；已过期的不算临近。
+func TestExpiryFor(t *testing.T) {
+	now := time.Now().UnixMilli()
+	day := int64(24 * 60 * 60 * 1000)
+	exp, soon := expiryFor(now)
+	if exp != now+90*day {
+		t.Fatalf("expires_at = %d, want %d", exp, now+90*day)
+	}
+	if soon {
+		t.Fatal("fresh record must not be expiring_soon")
+	}
+	if _, soon := expiryFor(now - 85*day); !soon {
+		t.Fatal("record expiring in 5 days must be expiring_soon")
+	}
+	if _, soon := expiryFor(now - 100*day); soon {
+		t.Fatal("expired record must not be expiring_soon")
+	}
+	item := toItem(&store.Generation{ID: "exp-1", CreatedAt: now, Model: "gemini", Status: "success"})
+	if item.ExpiresAt != now+90*day || item.ExpiringSoon {
+		t.Fatalf("toItem expiry = (%d, %v)", item.ExpiresAt, item.ExpiringSoon)
+	}
+}
+
+// TestCollectExportRecords（阶段 3 A19）：导出清单含全部记录的元数据
+// 与结果图相对路径，不含图片内容。
+func TestCollectExportRecords(t *testing.T) {
+	st, err := store.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now().UnixMilli()
+	for _, rec := range []*store.Generation{
+		{ID: "ex-1", CreatedAt: now, Principal: "site-user", Model: "gemini", Status: "success", ResultPath: "2026-12/ex-1.jpg"},
+		{ID: "ex-2", CreatedAt: now, Principal: "site-user", Model: "doubao", Status: "failed", ErrorCode: "50001"},
+		{ID: "ex-3", CreatedAt: now, Principal: "site-user", Model: "gemini", Status: "cancelled"},
+	} {
+		if err := st.InsertGeneration(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := collectExportRecords(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 3 {
+		t.Fatalf("got %d records, want 3", len(recs))
+	}
+	byID := map[string]bool{}
+	for _, r := range recs {
+		byID[r.ID] = true
+		if r.ExpiresAt <= r.CreatedAt {
+			t.Fatalf("record %s has no expires_at", r.ID)
+		}
+	}
+	if !byID["ex-1"] || !byID["ex-2"] || !byID["ex-3"] {
+		t.Fatalf("missing records: %+v", byID)
+	}
+	// 空库返回 0 条。
+	empty, err := store.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer empty.Close()
+	recs, err = collectExportRecords(empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("empty store: got %d records", len(recs))
+	}
+}

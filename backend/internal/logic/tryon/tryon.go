@@ -3,12 +3,59 @@ package tryon
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"net"
 	"strings"
+	"time"
 
 	"github.com/gogf/gf/v2/errors/gerror"
 
 	"backend/internal/imagevalidate"
 )
+
+// retryDelay 是服务端重试前的等待时长。
+const retryDelay = 1500 * time.Millisecond
+
+// isRetryableGenerateError 判断一次生成失败是否值得重试 1 次：
+// 上游返回 502/503/504，或传输层超时（含 http.Client 超时触发的
+// context.DeadlineExceeded）。取消（context.Canceled）与 4xx 等错误不重试。
+func isRetryableGenerateError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var upErr *UpstreamError
+	if errors.As(err, &upErr) {
+		return upErr.StatusCode == 502 || upErr.StatusCode == 503 || upErr.StatusCode == 504
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	return false
+}
+
+// generateWithRetry 调一次生成；超时或 502 类错误时等待片刻后同一模型再试 1 次。
+// ctx 已取消时不重试。ComfyUI 不重试：其 Generate 是“上传→排队→轮询”多步流程，
+// 整体重跑可能重复排队。重试发生在同一次 /tryon 调用内，控制器只记一条
+// generation 记录，不产生重复记录、不重复扣额度。
+func generateWithRetry(ctx context.Context, gen ImageGenerator, personB64, garmentB64, prompt, size string) (string, error) {
+	result, err := gen.Generate(ctx, personB64, garmentB64, prompt, size)
+	if err == nil || ctx.Err() != nil {
+		return result, err
+	}
+	if strings.HasPrefix(strings.ToLower(gen.Name()), "comfyui") || !isRetryableGenerateError(err) {
+		return result, err
+	}
+	select {
+	case <-ctx.Done():
+		return result, err
+	case <-time.After(retryDelay):
+	}
+	return gen.Generate(ctx, personB64, garmentB64, prompt, size)
+}
 
 // DoTryon 执行换装：选择模型 → 构建提示词 → 调用生成 → 返回结果
 func DoTryon(ctx context.Context, personB64, garmentB64, model, size, lang string) (resultB64, usedModel, usedPrompt string, err error) {
@@ -62,8 +109,8 @@ func DoTryonWithClientConfig(ctx context.Context, personB64, garmentB64, model, 
 		promptStr = BuildDefault(lang)
 	}
 
-	// 调用生成
-	result, err := gen.Generate(ctx, personB64, garmentB64, promptStr, size)
+	// 调用生成（超时/502 类错误同一模型重试 1 次，见 generateWithRetry）
+	result, err := generateWithRetry(ctx, gen, personB64, garmentB64, promptStr, size)
 	if err != nil {
 		// 不记录原始错误：网络错误可能包含用户自定义 Base URL，供应商响应也可能含敏感信息。
 		return "", "", "", gerror.Wrap(err, "换装生成失败，请稍后重试")
@@ -120,7 +167,7 @@ func DoTryonWithValidatedPose(ctx context.Context, personImg, garmentImg *imagev
 		promptStr = buildPortraitPrompt(poseID)
 	}
 
-	result, err := gen.Generate(ctx, personB64, garmentB64, promptStr, size)
+	result, err := generateWithRetry(ctx, gen, personB64, garmentB64, promptStr, size)
 	if err != nil {
 		return "", "", "", gerror.Wrap(err, "换装生成失败，请稍后重试")
 	}

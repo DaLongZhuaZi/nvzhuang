@@ -107,6 +107,7 @@ llm:
       envKey: "OPENAI_API_KEY"
       baseURL: "https://api.openai.com/v1"
       model: "gpt-image-2"
+      timeoutSeconds: 300
 
     # 豆包（火山方舟）Seedream 系列 —— 国内可用
     # 在火山方舟控制台开通模型、获取 Ark API Key
@@ -116,6 +117,7 @@ llm:
       envKey: "ARK_API_KEY"
       baseURL: "https://ark.cn-beijing.volces.com/api/v3"
       model: "doubao-seedream-3-0-t2i-250415"
+      timeoutSeconds: 300
 
     # Google Gemini 图像（Nano Banana 2，即 gemini-3.1-flash-image）
     gemini:
@@ -124,6 +126,7 @@ llm:
       envKey: "GEMINI_API_KEY"
       baseURL: "https://generativelanguage.googleapis.com/v1beta"
       model: "gemini-3.1-flash-image"
+      timeoutSeconds: 300
 
     # 本地 ComfyUI 固定工作流：Qwen-Image-Edit-2511（优先默认）
     comfyui:

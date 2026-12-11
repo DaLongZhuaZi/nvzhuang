@@ -26,7 +26,7 @@ func NewGemini(cfg *ModelConfig) *Gemini {
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
 		model:   cfg.Model,
 		name:    cfg.Name,
-		client:  newModelHTTPClient(cfg.ClientProvided),
+		client:  newModelHTTPClient(cfg.ClientProvided, cfg.RequestTimeout),
 	}
 }
 
@@ -115,7 +115,7 @@ func (g *Gemini) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 
 	resp, err := g.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("无法连接模型服务")
+		return "", newModelTransportError(err)
 	}
 	defer resp.Body.Close()
 

@@ -28,7 +28,7 @@ func NewDoubao(cfg *ModelConfig) *Doubao {
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
 		model:   cfg.Model,
 		name:    cfg.Name,
-		client:  newModelHTTPClient(cfg.ClientProvided),
+		client:  newModelHTTPClient(cfg.ClientProvided, cfg.RequestTimeout),
 	}
 }
 
@@ -94,7 +94,7 @@ func (d *Doubao) Generate(ctx context.Context, personB64, garmentB64, prompt, si
 
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("无法连接模型服务")
+		return "", newModelTransportError(err)
 	}
 	defer resp.Body.Close()
 
@@ -132,7 +132,7 @@ func (d *Doubao) downloadImage(ctx context.Context, url string) (string, error) 
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("无法下载模型结果图片")
+		return "", newModelTransportError(err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)

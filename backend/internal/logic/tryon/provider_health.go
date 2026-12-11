@@ -105,8 +105,8 @@ func checkImageProvider(ctx context.Context, alias string, personal *ModelConfig
 	// 探针客户端与生成时的规则一致：服务端预设（运维者自己的端点，
 	// 含内网 HTTP）用不受限客户端；个人配置用受限客户端（禁内网地址）。
 	// 此前这里恒用受限客户端，内网端点永远探不通，与生成行为不一致。
-	client := newModelHTTPClient(isPersonal)
-	client.Timeout = 10 * time.Second
+	// 探针超时固定 10 秒（不再复用生成超时）。
+	client := newModelHTTPClient(isPersonal, 10*time.Second)
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	status, err := probeCloudImageProvider(checkCtx, cfg, client)
 	if err != nil {

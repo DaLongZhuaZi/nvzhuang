@@ -94,7 +94,7 @@ func NewComfyUI(cfg *ModelConfig) *ComfyUI {
 		outputNode:     cfg.OutputNode,
 		pollInterval:   pollInterval,
 		requestTimeout: requestTimeout,
-		client:         newModelHTTPClient(false),
+		client:         newModelHTTPClient(false, requestTimeout),
 	}
 }
 

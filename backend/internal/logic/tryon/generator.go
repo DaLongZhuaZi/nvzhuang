@@ -156,8 +156,33 @@ func NewGeneratorFromClientConfig(cfg *ModelConfig) (ImageGenerator, error) {
 	return newGeneratorFromConfig(clean)
 }
 
-func newModelHTTPClient(restrictPrivateNetwork bool) *http.Client {
-	client := &http.Client{Timeout: 180 * time.Second}
+// defaultCloudModelTimeout 是云端模型 HTTP 客户端的默认超时：配置缺失或非法时使用，
+// 与 flow2api 的 300 秒超时对齐。ComfyUI 不走此默认值（用自身配置的 900 秒）。
+const defaultCloudModelTimeout = 300 * time.Second
+
+// modelTransportError 包装一次模型 HTTP 传输层失败（连接失败、超时等）。
+// Error() 只返回稳定文案，不把底层错误（含请求 URL 等）原样带出；
+// Unwrap 保留底层错误，供重试判断识别超时（context.DeadlineExceeded / net.Error）。
+type modelTransportError struct {
+	cause error
+}
+
+func (e *modelTransportError) Error() string { return "无法连接模型服务" }
+func (e *modelTransportError) Unwrap() error { return e.cause }
+
+// newModelTransportError 把 http.Client.Do 的底层错误包成 modelTransportError。
+func newModelTransportError(err error) error {
+	return &modelTransportError{cause: err}
+}
+
+// newModelHTTPClient 创建模型调用共用的 HTTP 客户端。timeout <= 0 时取默认 300 秒
+//（云端模型）；调用方应在配置合法时传入 cfg.RequestTimeout，ComfyUI 传入自身
+// 已归一化的 requestTimeout（配置 900 秒）。
+func newModelHTTPClient(restrictPrivateNetwork bool, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = defaultCloudModelTimeout
+	}
+	client := &http.Client{Timeout: timeout}
 	if !restrictPrivateNetwork {
 		return client
 	}
